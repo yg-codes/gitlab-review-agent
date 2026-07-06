@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,7 +96,7 @@ func (m *Manager) ReleaseGitLock(_ context.Context, projectID int64) {
 // without forcing full working tree materialization for large repositories.
 func (m *Manager) FetchAndCheckout(ctx context.Context, projectID int64, projectPath string, mrIID int64, targetBranch, headSHA string) error {
 	repoPath := m.RepoPath(projectID)
-	cloneURL := fmt.Sprintf("%s/%s.git", m.gitlabURL, projectPath)
+	cloneURL := m.authCloneURL(projectPath)
 
 	cloned, err := m.ensureFullClone(ctx, repoPath, cloneURL)
 	if err != nil {
@@ -562,11 +563,34 @@ func (m *Manager) goGitAuth() *githttp.BasicAuth {
 	}
 }
 
+// authCloneURL builds the HTTPS clone URL with oauth2 basic-auth credentials
+// embedded (https://oauth2:<token>@host/path.git). GitLab's git-over-HTTP smart
+// protocol does not honor the "PRIVATE-TOKEN" http.extraHeader used for API
+// calls, so a bare URL makes the git CLI prompt for a username and fail in a
+// non-interactive context. Embedding oauth2:<token> is the auth method GitLab
+// accepts for git transport. Falls back to the plain URL if the base can't be
+// parsed or no token is set.
+func (m *Manager) authCloneURL(projectPath string) string {
+	plain := fmt.Sprintf("%s/%s.git", m.gitlabURL, projectPath)
+	if m.gitlabToken == "" {
+		return plain
+	}
+	u, err := url.Parse(m.gitlabURL)
+	if err != nil || u.Host == "" {
+		return plain
+	}
+	u.User = url.UserPassword("oauth2", m.gitlabToken)
+	return fmt.Sprintf("%s/%s.git", u.String(), strings.TrimPrefix(projectPath, "/"))
+}
+
 // GitEnv returns environment variables for git commands that inject the GitLab
 // token, http buffer, and HTTP/1.1 settings via GIT_CONFIG environment variables.
 func (m *Manager) GitEnv() []string {
+	// GIT_TERMINAL_PROMPT=0: never prompt for credentials in this non-interactive
+	// context — fail fast instead of hanging when auth is missing/rejected.
 	if m.gitlabToken == "" {
 		return append(os.Environ(),
+			"GIT_TERMINAL_PROMPT=0",
 			"GIT_CONFIG_COUNT=4",
 			"GIT_CONFIG_KEY_0=http.postBuffer",
 			"GIT_CONFIG_VALUE_0=524288000",
@@ -579,6 +603,7 @@ func (m *Manager) GitEnv() []string {
 		)
 	}
 	return append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_COUNT=5",
 		"GIT_CONFIG_KEY_0=http.extraHeader",
 		fmt.Sprintf("GIT_CONFIG_VALUE_0=PRIVATE-TOKEN: %s", m.gitlabToken),
