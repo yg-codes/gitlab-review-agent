@@ -22,6 +22,7 @@ import (
 	"github.com/antlss/gitlab-review-agent/internal/handler/webhook"
 	"github.com/antlss/gitlab-review-agent/internal/handler/worker"
 	"github.com/antlss/gitlab-review-agent/internal/pkg/queue"
+	"github.com/antlss/gitlab-review-agent/internal/pkg/store"
 )
 
 func main() {
@@ -40,6 +41,13 @@ func main() {
 		os.Exit(1)
 	}
 	slog.Info("starting ai-review-agent server", "store_driver", cfg.Store.Driver)
+
+	// Eagerly initialize the store container. provideStores registers the
+	// individual store interfaces (ReviewJobStore, ReplyJobStore, ...) as a
+	// side effect, and it is lazy — nothing else invokes *store.Stores before
+	// the worker pool needs those interfaces, so without this the server panics
+	// with "could not find service ReviewJobStore". The CLI already does this.
+	_ = do.MustInvoke[*store.Stores](injector)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
